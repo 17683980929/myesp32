@@ -6,6 +6,7 @@
  *   GET  /api/config         读配置（密钥脱敏）
  *   POST /api/config         保存配置
  *   GET  /api/status         运行状态（在线设备、天气缓存）
+ *   GET  /api/addresses      服务地址一览（管理页「服务地址」面板用）
  *   POST /api/weather/refresh 强制刷一次天气
  *   POST /api/say            让在线设备播报一句话（调试/通知）
  *   POST /api/lua            下发 Lua 脚本
@@ -20,6 +21,7 @@ import {
   openSync, readSync, closeSync, mkdirSync, writeFileSync, renameSync, unlinkSync, rmSync, cpSync, readdirSync,
 } from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import { execFileSync } from "node:child_process";
 import { unzipTo } from "./unzip.mjs";
 import { ROOT, getConfig, saveConfig, maskedConfig, isMasked } from "./config.mjs";
@@ -481,6 +483,47 @@ export async function handleHttp(req, res, ctx) {
           weather: ctx.weather.data,
           weatherError: ctx.weather.lastError,
           voice: opusStatus(),   /* opus 解码器是否可用：为 false 时设备会说"语音识别暂不可用" */
+        });
+      }
+
+      if (p === "/api/addresses" && req.method === "GET") {
+        /* 给管理页「服务地址」面板用：把接入其他设备要用的地址算出来。
+         * 端口以配置为准（改了端口要重启才生效，但这里照配置算，能提前看出对不对）。 */
+        const c = getConfig();
+        const sv = c.server || {};
+        const port = Number(sv.port) || 8080;
+        const devicePort = Number(sv.devicePort) || port;
+
+        const lan = [];
+        for (const [name, list] of Object.entries(os.networkInterfaces())) {
+          for (const it of list || []) {
+            /* 只要 IPv4、非回环；link-local 169.254.x 也剔掉，没法连 */
+            if (it.family !== "IPv4" || it.internal) continue;
+            if (/^169\.254\./.test(it.address)) continue;
+            lan.push({ name, address: it.address });
+          }
+        }
+
+        return json(res, 200, {
+          ok: true,
+          hostname: os.hostname(),
+          port,
+          devicePort,
+          /** 设备端口和 HTTP 同端口时，/device 挂在同一个端口上 */
+          devicePortShared: devicePort === port,
+          publicUrl: String(sv.publicUrl || "").replace(/\/+$/, ""),
+          tokenSet: !!sv.authToken,
+          pwdSet: !!sv.adminPassword,
+          uploadTokenSet: !!sv.uploadToken,
+          macAllowList: Array.isArray(c.device?.macAllowList) ? c.device.macAllowList.length : 0,
+          tts: {
+            provider: String(c.tts?.provider || ""),
+            mode: String(c.tts?.local?.mode || ""),
+            baseUrl: String(c.tts?.local?.baseUrl || ""),
+            insecure: !!c.tts?.local?.insecure,
+          },
+          otaAvailable: existsSync(OTA_APP),
+          lan,
         });
       }
 
